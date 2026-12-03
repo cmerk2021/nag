@@ -93,6 +93,32 @@ func snooze(r Reminder) error {
 	return nil
 }
 
+func parseTime(t string) (time.Time, error) {
+	now := time.Now()
+	relativeTime, err := time.ParseDuration(t)
+
+	if err != nil {
+		absoluteTime, err := time.Parse(time.Kitchen, t)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("failed to parse time, it must be a relative string (5m, 1h) or absolute string (11:30PM): %w", err)
+		}
+
+		reminderTime := time.Date(now.Year(), now.Month(), now.Day(), absoluteTime.Hour(), absoluteTime.Minute(), 0, 0, now.Location())
+
+		if now.After(reminderTime) {
+			return reminderTime.AddDate(0, 0, 1), nil
+		}
+
+		return reminderTime, nil
+	}
+
+	if relativeTime < 0 {
+		return time.Time{}, fmt.Errorf("time cannot be negative")
+	}
+
+	return now.Add(relativeTime), nil
+}
+
 func Create(cmd *cobra.Command, args []string) error {
 	reminderId, err := generateUUIDv4()
 
@@ -100,12 +126,9 @@ func Create(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	reminderTime, err := time.ParseDuration(args[0])
+	reminderTime, err := parseTime(args[0])
 	if err != nil {
 		return err
-	}
-	if reminderTime < 0 {
-		return fmt.Errorf("reminder time cannot be negative")
 	}
 
 	reminderMessage := args[1]
@@ -120,7 +143,7 @@ func Create(cmd *cobra.Command, args []string) error {
 
 	r := Reminder{
 		ID:      reminderId,
-		Time:    int64(time.Now().Add(reminderTime).Unix()),
+		Time:    reminderTime.Unix(),
 		Message: reminderMessage,
 	}
 
@@ -148,7 +171,7 @@ func Create(cmd *cobra.Command, args []string) error {
 	timer := exec.Command(
 		"systemd-run",
 		"--user",
-		"--on-active="+fmt.Sprintf("%.9fs", reminderTime.Seconds()),
+		fmt.Sprintf("--on-calendar=@%d", reminderTime.Unix()),
 		"--timer-property=AccuracySec=1s",
 		"--collect",
 		"--expand-environment=no",
