@@ -77,6 +77,7 @@ func snooze(r Reminder) error {
 		"systemd-run",
 		"--user",
 		"--on-active=10m",
+		fmt.Sprintf("--unit=nag-%s-snooze-%d", r.ID, time.Now().Unix()),
 		"--timer-property=AccuracySec=1s",
 		"--collect",
 		"--expand-environment=no",
@@ -98,18 +99,22 @@ func parseTime(t string) (time.Time, error) {
 	relativeTime, err := time.ParseDuration(t)
 
 	if err != nil {
-		absoluteTime, err := time.Parse(time.Kitchen, t)
+		// Explicit AM/PM, e.g. "11:30PM". Use exactly what was typed.
+		if absoluteTime, err := time.Parse(time.Kitchen, t); err == nil {
+			reminderTime := time.Date(now.Year(), now.Month(), now.Day(), absoluteTime.Hour(), absoluteTime.Minute(), 0, 0, now.Location())
+			if now.After(reminderTime) {
+				return reminderTime.AddDate(0, 0, 1), nil
+			}
+			return reminderTime, nil
+		}
+
+		// No AM/PM, e.g. "5:00" or "17:00".
+		clock, err := time.Parse("15:04", t)
 		if err != nil {
-			return time.Time{}, fmt.Errorf("failed to parse time, it must be a relative string (5m, 1h) or absolute string (11:30PM): %w", err)
+			return time.Time{}, fmt.Errorf("failed to parse time, it must be a relative string (5m, 1h), an absolute string (11:30PM), or a 24-hour string (5:00, 17:00): %w", err)
 		}
 
-		reminderTime := time.Date(now.Year(), now.Month(), now.Day(), absoluteTime.Hour(), absoluteTime.Minute(), 0, 0, now.Location())
-
-		if now.After(reminderTime) {
-			return reminderTime.AddDate(0, 0, 1), nil
-		}
-
-		return reminderTime, nil
+		return nearestClockTime(now, clock.Hour(), clock.Minute()), nil
 	}
 
 	if relativeTime < 0 {
@@ -117,6 +122,30 @@ func parseTime(t string) (time.Time, error) {
 	}
 
 	return now.Add(relativeTime), nil
+}
+
+// nearestClockTime returns the next occurrence of hour:minute. For hours 1-12
+// without AM/PM, it considers both the AM and PM versions and returns whichever
+// comes first. Hours 0 and 13-23 are unambiguous and used as-is.
+func nearestClockTime(now time.Time, hour, minute int) time.Time {
+	next := func(h int) time.Time {
+		t := time.Date(now.Year(), now.Month(), now.Day(), h, minute, 0, 0, now.Location())
+		if now.After(t) {
+			t = t.AddDate(0, 0, 1)
+		}
+		return t
+	}
+
+	if hour >= 1 && hour <= 12 {
+		am := next(hour % 12)
+		pm := next(hour%12 + 12)
+		if pm.Before(am) {
+			return pm
+		}
+		return am
+	}
+
+	return next(hour)
 }
 
 func Create(cmd *cobra.Command, args []string) error {
@@ -172,6 +201,7 @@ func Create(cmd *cobra.Command, args []string) error {
 		"systemd-run",
 		"--user",
 		fmt.Sprintf("--on-calendar=@%d", reminderTime.Unix()),
+		"--unit=nag-"+reminderId,
 		"--timer-property=AccuracySec=1s",
 		"--collect",
 		"--expand-environment=no",
@@ -185,7 +215,7 @@ func Create(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to schedule reminder: %w: %s", err, out)
 	}
 
-	ui.PrintSuccess("Reminder created successfully")
+	ui.PrintSuccess(fmt.Sprintf("Reminder created successfully, will run at %s", reminderTime.Format(time.Kitchen)))
 
 	return nil
 }
